@@ -3396,8 +3396,10 @@ function play(tid, is_ev, seek) {
 
 function scroll2playing() {
 	try {
-		QS((!thegrid || !thegrid.en) ?
-			'tr.play' : '#ggrid a.play').scrollIntoView();
+		var el = QS((!thegrid || !thegrid.en) ? 'tr.play' : '#ggrid a.play');
+		if (thegrid)
+			thegrid.reveal(el);
+		el.scrollIntoView();
 	}
 	catch (ex) { }
 }
@@ -3614,6 +3616,7 @@ function eval_hash() {
 					}, 1);
 
 				thegrid.sel = false;
+				thegrid.reveal(im);
 				im.click();
 				im.scrollIntoView();
 			}, 50);
@@ -3656,8 +3659,10 @@ function eval_hash() {
 					d = QS(treectl.hidden ? '#path a:nth-last-child(2)' : '#treeul a.hl');
 				else
 					d = QS(thegrid.en ? '#ggrid a' : '#files tbody tr[tabindex]');
-				if (d)
+				if (d) {
+					thegrid.reveal(d);
 					d.focus();
+				}
 			};
 		})(a);
 
@@ -5815,7 +5820,120 @@ var thegrid = (function () {
 			})(a);
 	};
 
+	// On iOS, even offscreen grid items make scrolling and opening the
+	// viewer expensive. Keep the links for selection, hashes and the gallery.
+	var slice;
+	r.reveal = function (el) {
+		if (slice && el && el.parentNode == ggrid && !el.offsetWidth)
+			slice.show(el);
+	};
+
+	function windowgrid() {
+		if (!IPHONE || !window.ResizeObserver || ggrid.childElementCount < 1000)
+			return;
+
+		var cs = getComputedStyle(ggrid),
+			width = ggrid.clientWidth,
+			pt = parseFloat(cs.paddingTop),
+			pb = parseFloat(cs.paddingBottom),
+			gap = parseFloat(cs.rowGap);
+		if (!width || cs.display != 'grid' || !isFinite(gap))
+			return;
+
+		var cards = QSA('#ggrid>a'),
+			n = cards.length,
+			cols = 1;
+		while (cols < n && cards[cols].offsetTop == cards[0].offsetTop)
+			cols++;
+
+		// Group whole rows. Their heights vary with filenames and lazy images.
+		var size = Math.ceil(80 / cols) * cols,
+			count = Math.ceil(n / size),
+			heights = [], offsets = [0],
+			first = 0, end = count, top = pt, bottom = pb,
+			observer = new ResizeObserver(refresh);
+
+		function refresh() {
+			if (!ggrid.clientWidth)
+				return;
+			if (width != ggrid.clientWidth) {
+				reset();
+				windowgrid();
+			}
+			else
+				show();
+		}
+
+		function mark(a, b, near) {
+			for (var i = a * size; i < Math.min(n, b * size); i++)
+				if (near)
+					cards[i].setAttribute('near', '');
+				else
+					cards[i].removeAttribute('near');
+		}
+
+		function show(el) {
+			var rect = ggrid.getBoundingClientRect(), vh = window.innerHeight;
+			if (!rect.height || (!el && heights.length &&
+				(!first || rect.top + top < -vh) &&
+				(end == count || rect.bottom - bottom > vh * 2)))
+				return;
+
+			// Remeasure the outgoing rows before replacing them with padding.
+			for (var i = first; i < end; i++) {
+				var a = cards[i * size], b = cards[Math.min(n, (i + 1) * size) - 1];
+				heights[i] = b.getBoundingClientRect().bottom - a.getBoundingClientRect().top + gap;
+			}
+
+			for (var i = first; i < count; i++)
+				offsets[i + 1] = offsets[i] + heights[i];
+
+			var lo = 0, hi = 0, y = -rect.top - pt;
+			if (el)
+				lo = hi = Math.floor(Array.prototype.indexOf.call(cards, el) / size);
+			else {
+				while (lo < count - 1 && offsets[lo + 1] < y - vh)
+					lo++;
+				hi = lo;
+				while (hi < count - 1 && offsets[hi + 1] < y + 2 * vh)
+					hi++;
+			}
+
+			// Keep one extra group on each side so most scrolls do no work.
+			lo = Math.max(0, lo - 1);
+			hi = Math.min(count, hi + 2);
+			if (slice) {
+				mark(first, Math.min(end, lo), false);
+				mark(Math.max(first, hi), end, false);
+			}
+			mark(lo, hi, true);
+			first = lo;
+			end = hi;
+			top = pt + offsets[first];
+			bottom = pb + offsets[count] - offsets[end];
+			ggrid.style.paddingTop = top + 'px';
+			ggrid.style.paddingBottom = bottom + 'px';
+			clmod(ggrid, 'windowed', 1);
+		}
+
+		function reset() {
+			observer.disconnect();
+			window.removeEventListener('scroll', refresh);
+			mark(first, end, false);
+			ggrid.style.paddingTop = ggrid.style.paddingBottom = '';
+			clmod(ggrid, 'windowed');
+			slice = null;
+		}
+
+		show();
+		slice = { show: show, reset: reset };
+		observer.observe(ggrid);
+		window.addEventListener('scroll', refresh);
+	}
+
 	r.tippen = function () {
+		if (slice)
+			slice.reset();
 		var els = QSA('#ggrid>a>span'),
 			aa = els.length;
 
@@ -5845,6 +5963,7 @@ var thegrid = (function () {
 		}
 
 		tt.att(ggrid);
+		windowgrid();
 	};
 
 	function loadgrid() {
@@ -5934,6 +6053,8 @@ var thegrid = (function () {
 				(r.sz / 1.25) + 'em" loading="lazy" fetchPriority="low" src="' +
 				ihref + '" /><span' + ac + '>' + ao.innerHTML + '</span></a>');
 		}
+		if (slice)
+			slice.reset();
 		ggrid.innerHTML = html.join('\n');
 
 		var ths = QSA('#ggrid>a>img');
@@ -6004,9 +6125,10 @@ var thegrid = (function () {
 			return;
 
 		try {
-			var el = QS('#ggrid a[ref="' + location.hash.slice(2) + '"]'),
+			var el = QS('#ggrid a[ref="' + location.hash.slice(2).split(/[&,]/)[0] + '"]'),
 				f = function () {
 					try {
+						r.reveal(el);
 						el.focus();
 					}
 					catch (ex) { }
@@ -10121,7 +10243,7 @@ function reload_browser() {
 	}
 
 	function bob(b1, b2) {
-		return !(b1.right < b2.left || b1.left > b2.right ||
+		return b2.width && b2.height && !(b1.right < b2.left || b1.left > b2.right ||
 				 b1.bottom < b2.top || b1.top > b2.bottom);
 	}
 

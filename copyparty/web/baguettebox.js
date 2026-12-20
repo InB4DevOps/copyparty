@@ -43,7 +43,7 @@ window.baguetteBox = (function () {
         re_cbz = /^[^?]+\.(cbz)(\?|$)/i,
         anims = ['slideIn', 'fadeIn', 'none'],
         data = {},  // all galleries
-        imagesElements = [],
+        slideOrigin = 0,
         documentLastFocus = null,
         isFullscreen = false,
         isCbz = false,
@@ -716,23 +716,13 @@ window.baguetteBox = (function () {
         btnGoPage.style.display = isCbz ? '' : 'none';
 
         currentGallery = gallery;
-        setOptions(userOptions);
         slider.innerHTML = '';
-        imagesElements.length = 0;
+        setOptions(userOptions);
+    }
 
-        var imagesFiguresIds = [];
-        var imagesCaptionsIds = [];
-        for (var i = 0, fullImage; i < gallery.length; i++) {
-            fullImage = mknod('div', 'baguette-img-' + i);
-            fullImage.className = 'full-image';
-            imagesElements.push(fullImage);
-
-            imagesFiguresIds.push('bbox-figure-' + i);
-            imagesCaptionsIds.push('bbox-figcaption-' + i);
-            slider.appendChild(imagesElements[i]);
-        }
-        overlay.setAttribute('aria-labelledby', imagesFiguresIds.join(' '));
-        overlay.setAttribute('aria-describedby', imagesCaptionsIds.join(' '));
+    // Keep the animated layer small even when opening near the end of a gallery.
+    function slideOffset(index) {
+        return (index - slideOrigin) * (options.readDirRtl ? -100 : 100);
     }
 
     function setOptions(newOptions) {
@@ -754,13 +744,9 @@ window.baguetteBox = (function () {
         if (options.readDirRtl) {
             btnReadDir.innerText = "rtl";
             msg = "browse from right to left";
-            slider.style.display = "flex";
-            slider.style.flexDirection = "row-reverse";
         } else {
             btnReadDir.innerText = "ltr";
             msg = "browse from left to right";
-            slider.style.flexDirection = "";
-            slider.style.display = "block";
         }
         btnReadDir.setAttribute("tt", msg);
         btnReadDir.setAttribute("aria-label", msg);
@@ -790,7 +776,7 @@ window.baguetteBox = (function () {
             return;
 
         bindEvents();
-        currentIndex = chosenImageIndex;
+        slideOrigin = currentIndex = chosenImageIndex;
         touch = {
             count: 0,
             startX: null,
@@ -816,7 +802,7 @@ window.baguetteBox = (function () {
         }, 50);
 
         if (options.onChange && !url_ts)
-            options.onChange.call(currentGallery, currentIndex, imagesElements.length);
+            options.onChange.call(currentGallery, currentIndex, currentGallery.length);
 
         url_ts = null;
         documentLastFocus = document.activeElement;
@@ -883,27 +869,15 @@ window.baguetteBox = (function () {
             v.src = '';
             v.load();
 
-            var p = v.parentNode;
-            p.removeChild(v);
-            p.parentNode.removeChild(p);
+            slider.removeChild(v.parentNode.parentNode);
         }
     }
 
     function unfig(keep) {
-        var figs = QSA('#bbox-overlay figure'),
-            npre = options.preload || 0,
-            k = [];
-
-        if (keep === undefined)
-            keep = -9;
-
-        for (var a = keep - npre; a <= keep + npre; a++)
-            k.push('bbox-figure-' + a);
-
-        for (var a = figs.length - 1; a >= 0; a--) {
-            var f = figs[a];
-            if (!has(k, f.getAttribute('id')))
-                f.parentNode.removeChild(f);
+        for (var a = slider.children.length - 1; a >= 0; a--) {
+            var page = slider.children[a];
+            if (keep === undefined || Math.abs(page.idx - keep) > options.preload)
+                slider.removeChild(page);
         }
     }
 
@@ -930,19 +904,15 @@ window.baguetteBox = (function () {
     }
 
     function loadImage(index, callback) {
-        var imageContainer = imagesElements[index];
+        var imageContainer = ebi('baguette-img-' + index);
         var galleryItem = currentGallery[index];
 
-        if (typeof imageContainer === 'undefined' || typeof galleryItem === 'undefined')
+        if (!galleryItem)
             return;  // out-of-bounds or gallery dirty
 
-        if (imageContainer.querySelector('img, video'))
+        if (imageContainer)
             // was loaded, cb and bail
             return callback ? callback() : null;
-
-        // maybe unloaded video
-        while (imageContainer.firstChild)
-            imageContainer.removeChild(imageContainer.firstChild);
 
         var imageElement = galleryItem.imageElement,
             imageSrc = galleryItem.href || imageElement.href,
@@ -956,6 +926,12 @@ window.baguetteBox = (function () {
 
         if (is_vid && index != currentIndex)
             return;  // no preload
+
+        imageContainer = mknod('div', 'baguette-img-' + index);
+        imageContainer.className = 'full-image';
+        imageContainer.idx = index;
+        imageContainer.style.left = slideOffset(index) + '%';
+        slider.appendChild(imageContainer);
 
         var figure = mknod('figure', 'bbox-figure-' + index);
         figure.innerHTML = '<div class="bbox-spinner">' +
@@ -975,6 +951,9 @@ window.baguetteBox = (function () {
 
         bind(image, 'error', lerr);
         bind(image, is_vid ? 'loadedmetadata' : 'load', function () {
+            if (imageContainer.parentNode !== slider)
+                return;
+
             // Remove loader element
             qsr('#baguette-img-' + index + ' .bbox-spinner');
             if (!options.async && callback)
@@ -1058,7 +1037,7 @@ window.baguetteBox = (function () {
         if (index < 0)
             return bounceAnimation(options.readDirRtl ? 'right' : 'left');
 
-        if (index >= imagesElements.length)
+        if (index >= currentGallery.length)
             return bounceAnimation(options.readDirRtl ? 'left' : 'right');
 
         var orot;
@@ -1068,6 +1047,16 @@ window.baguetteBox = (function () {
         }
         catch (ex) { }
 
+        if (Math.abs(index - currentIndex) > 2)
+            slideOrigin = index;
+        else if (Math.abs(index - slideOrigin) > 2) {
+            // Recenter between swipes without animating the coordinate change.
+            slideOrigin = currentIndex;
+            clmod(slider, 'no-transition', 1);
+            positionSlides(true);
+            window.getComputedStyle(slider).opacity;
+            clmod(slider, 'no-transition');
+        }
         currentIndex = index;
         loadImage(currentIndex, function () {
             preloadNext(currentIndex);
@@ -1094,7 +1083,7 @@ window.baguetteBox = (function () {
         unfig(index);
 
         if (options.onChange)
-            options.onChange.call(currentGallery, currentIndex, imagesElements.length);
+            options.onChange.call(currentGallery, currentIndex, currentGallery.length);
 
         return true;
     }
@@ -1184,17 +1173,13 @@ window.baguetteBox = (function () {
     }
 
     function vid() {
-        if (currentIndex >= imagesElements.length)
-            return;
-
-        return imagesElements[currentIndex].querySelector('video');
+        var page = ebi('baguette-img-' + currentIndex);
+        return page && page.querySelector('video');
     }
 
     function vidimg() {
-        if (currentIndex >= imagesElements.length)
-            return;
-
-        return imagesElements[currentIndex].querySelector('img, video');
+        var page = ebi('baguette-img-' + currentIndex);
+        return page && page.querySelector('img, video');
     }
 
     function playvid(play) {
@@ -1289,10 +1274,14 @@ window.baguetteBox = (function () {
         return false;
     }
 
-    function updateOffset(noTransition) {
-        var dir = options.readDirRtl ? 1 : -1,
-            offset = dir * currentIndex * 100 + '%',
+    function positionSlides(noTransition) {
+        var offset = -slideOffset(currentIndex) + '%',
             xform = slider.style.perspective !== undefined;
+
+        for (var a = 0; a < slider.children.length; a++) {
+            var page = slider.children[a];
+            page.style.left = slideOffset(page.idx) + '%';
+        }
 
         if (options.animation === 'fadeIn' && !noTransition) {
             slider.style.opacity = 0;
@@ -1307,6 +1296,12 @@ window.baguetteBox = (function () {
                 slider.style.transform = 'translate3d(' + offset + ',0,0)' :
                 slider.style.left = offset;
         }
+    }
+
+    function updateOffset(noTransition) {
+        overlay.setAttribute('aria-labelledby', 'bbox-figure-' + currentIndex);
+        overlay.setAttribute('aria-describedby', 'bbox-figcaption-' + currentIndex);
+        positionSlides(noTransition);
         playvid(false);
         var v = vid();
         if (v) {
